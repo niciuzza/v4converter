@@ -26,8 +26,8 @@ from urllib.parse import quote, unquote
 # so the log stays tied to what the converter can actually do.
 # ---------------------------------------------------------------------------
 
-__version__ = "1.108"
-LAST_UPDATED = "2026-11-20"
+__version__ = "1.110"
+LAST_UPDATED = "2026-11-30"
 
 # Short summary of what the converter handles — shown in the browser popup.
 # Plain strings; inline HTML (e.g. <code>) is allowed for rendering there.
@@ -41,6 +41,15 @@ CAPABILITIES = [
 # Backend changelog, newest first. Add an entry + bump __version__ whenever
 # conversion behavior changes.
 CHANGELOG = [
+    {"version": "1.110", "type": "fix", "date": "2026-11-30", "items": [
+        "<b>ลิงก์ค้นหาด้วยคำของ v3 ใช้รูปแบบของ v4 แล้ว</b> — <code>/search/0/&lt;คำค้น&gt;</code> เปลี่ยนเป็น <code>/search?q=&lt;คำค้น&gt;</code>",
+        "<b>ข้อความบนปุ่มส่งฟอร์มติดไปด้วยแล้ว</b> — ข้อความปุ่มของ Contact Us ที่ร้านตั้งไว้ (เช่น \"Send Form\") "
+        "ไปอยู่ที่ <code>submitButtonText</code> ของฟอร์ม · เดิมหายไปและใช้ข้อความตั้งต้นของ v4",
+    ]},
+    {"version": "1.109", "type": "fix", "date": "2026-11-30", "items": [
+        "<b>ลิงก์ \"สินค้าทั้งหมด\" ของ v3 ชี้ไปหน้าของ v4 แล้ว</b> — <code>/search/0/</code> เปลี่ยนเป็น <code>/category/all</code> "
+        "(ถ้ามี <code>?page=…</code> ต่อท้ายจะติดไปด้วย) · ลิงก์ค้นหาด้วยคำ <code>/search/0/&lt;คำค้น&gt;</code> ยังเหมือนเดิม",
+    ]},
     {"version": "1.108", "type": "fix", "date": "2026-11-20", "items": [
         "<b>Custom HTML ที่มีแต่ข้อความ ไม่หายแล้ว</b> — section Custom HTML ที่ช่อง HTML ว่าง แต่ร้านใส่หัวข้อ/คำอธิบายไว้ "
         "เดิมได้ widget Custom HTML เปล่าและข้อความหายทั้งก้อน ตอนนี้แปลงเป็น <code>TextStack</code> แบบเดียวกับ ParagraphSection "
@@ -6003,7 +6012,8 @@ def build_contactussection_section(props: dict) -> dict:
     """Build ContactusSection → section(kind=Contact) > row > col > [WidgetHeading, WidgetForm].
 
     WidgetHeading always present when title is non-empty (with optional description).
-    WidgetForm always added with empty info.
+    WidgetForm always added; v3's `button` (the submit label the shop typed)
+    becomes its `info.submitButtonText` (user, 2026-11-30), else empty info.
     """
     nickname = _banner_extract_nickname(props.get("title", ""))
 
@@ -6020,7 +6030,10 @@ def build_contactussection_section(props: dict) -> dict:
                                       _apply_heading_text_style(props, h_info)))
 
     # WidgetForm (always)
-    col_children.append(make_node("widget", "WidgetForm", None, {}))
+    submit = props.get("button")
+    form_info = ({"submitButtonText": submit.strip()}
+                 if isinstance(submit, str) and submit.strip() else {})
+    col_children.append(make_node("widget", "WidgetForm", None, form_info))
 
     col = make_node("col", None, None, {}, col_children)
     row = make_node("row", None, None, {}, [col])
@@ -23940,6 +23953,34 @@ def _rewrite_tag_link(link: str) -> str:
     return "/search?tag=" + quote(unquote(tag), safe="") + extra
 
 
+#: v3's product search: `/search/0/` lists everything (the `0` is a category
+#: id meaning *any*) and `/search/0/<keyword>` searches. v4 writes them
+#: `/category/all` (v1.109) and `/search?q=<keyword>` (v1.110), both the user's
+#: (2026-11-30). A query or fragment after either is carried across.
+_ALL_PRODUCTS_LINK_RE = re.compile(r"^/?search/0/?(?=$|[?#])", re.IGNORECASE)
+_KEYWORD_SEARCH_LINK_RE = re.compile(r"^/?search/0/([^?#]+?)/?(?=$|[?#])", re.IGNORECASE)
+
+
+def _rewrite_all_products_link(link: str) -> str:
+    """`/search/0/` -> `/category/all`; `/search/0/<kw>` -> `/search?q=<kw>`.
+
+    The keyword is decoded once and re-encoded once, as a tag is
+    (`_rewrite_tag_link`): the real one shop writes it percent-encoded Thai, and a
+    raw one may carry a space. A query after it joins with `&`.
+    """
+    s = link.strip()
+    m = _ALL_PRODUCTS_LINK_RE.match(s)
+    if m:
+        return "/category/all" + s[m.end():]
+    m = _KEYWORD_SEARCH_LINK_RE.match(s)
+    if not m:
+        return link
+    rest = s[m.end():]
+    if rest.startswith("?"):
+        rest = "&" + rest[1:]
+    return "/search?q=" + quote(unquote(m.group(1)), safe="") + rest
+
+
 def _rewrite_showroom_links(node, shop_made=None) -> set:
     """Rewrite every `to` in place.
 
@@ -23967,6 +24008,10 @@ def _rewrite_showroom_links(node, shop_made=None) -> set:
                 # were the half that got missed when the showroom rewrite was
                 # split across two passes (v1.33).
                 node[key] = _rewrite_tag_link(value)
+            elif key == "to" and isinstance(value, str) and (
+                    _ALL_PRODUCTS_LINK_RE.match(value.strip())
+                    or _KEYWORD_SEARCH_LINK_RE.match(value.strip())):
+                node[key] = _rewrite_all_products_link(value)
             else:
                 _rewrite_showroom_links(value, shop_made)
     return shop_made
