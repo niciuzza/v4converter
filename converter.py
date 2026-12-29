@@ -26,7 +26,7 @@ from urllib.parse import quote, unquote
 # so the log stays tied to what the converter can actually do.
 # ---------------------------------------------------------------------------
 
-__version__ = "1.111"
+__version__ = "1.112"
 LAST_UPDATED = "2026-12-29"
 
 # Short summary of what the converter handles — shown in the browser popup.
@@ -41,6 +41,12 @@ CAPABILITIES = [
 # Backend changelog, newest first. Add an entry + bump __version__ whenever
 # conversion behavior changes.
 CHANGELOG = [
+    {"version": "1.112", "type": "fix", "date": "2026-12-29", "items": [
+        "<b>เตือนเมื่อข้ามรายการที่ไม่มีรูปแต่มีลิงก์หรือชื่อ</b> — แบนเนอร์ รูปใน Gallery และรายการข้างช่องค้นหา "
+        "ที่ร้านใส่ลิงก์หรือชื่อไว้แต่ยังไม่มีรูป จะขึ้นคำเตือนพร้อมลิงก์/ชื่อนั้น จะได้ไปเติมเองใน v4 · รายการที่ว่างจริงข้ามโดยไม่เตือน",
+        "<b>แบนเนอร์หรือ Gallery ที่ไม่มีรูปเลย ไม่ได้ section เปล่าแล้ว</b> — ไม่สร้าง widget นั้น "
+        "และถ้าทั้ง section ไม่เหลืออะไรก็ข้ามไป (มีหัวข้ออยู่ก็เก็บหัวข้อไว้)",
+    ]},
     {"version": "1.111", "type": "fix", "date": "2026-12-29", "items": [
         "<b>แบนเนอร์ที่ยังไม่ได้ใส่รูป ไม่ทำให้แปลงทั้งเว็บไม่ได้แล้ว</b> — รายการที่ไม่มีรูปใน BannerSection และ Gallery "
         "ถูกข้ามไป ตัวอื่นแปลงตามปกติ · รายการข้างช่องค้นหาบน header ที่ไม่มีรูปหรือไอคอนก็ข้ามเหมือนกัน",
@@ -4704,6 +4710,29 @@ def _with_image(objects) -> list:
     return [o for o in objects or [] if isinstance(o, dict) and o.get("image")]
 
 
+def _warn_no_picture(skipped, where: str, warnings) -> None:
+    """Warn about the `skipped` entries that still hold a link or a name the shop
+    typed. A blank entry, or one with only the editor's placeholder name, is
+    skipped without a word (v1.112)."""
+    if warnings is None:
+        return
+    lost = []
+    for obj in skipped:
+        if not isinstance(obj, dict):
+            continue
+        title = _gallery_alt(_banner_alt(obj.get("title")))
+        link = obj.get("link")
+        link = link.strip() if isinstance(link, str) else ""
+        if title or link:
+            lost.append(" → ".join(x for x in (title, link) if x))
+    if lost:
+        warnings.append({
+            "path": None, "kind": "warn",
+            "msg": f"“{where}”: ข้าม {len(lost)} รายการที่ไม่มีรูป ({', '.join(lost)}) — "
+                   "ถ้ายังต้องใช้ ให้เพิ่มรูปเองใน v4",
+        })
+
+
 def _gallery_cropped(obj, crop_all):
     """Whether v3 draws a gallery picture cropped square (GallerySection.js)."""
     if not isinstance(obj, dict) or obj.get("isFullSize"):
@@ -7335,17 +7364,22 @@ def _searchbox_text_stack(area_config: dict):
     return {"items": items, "gap": {"lg": {"value": 0.5, "unit": "em"}}}
 
 
+def _searchbox_item_drawn(obj: dict) -> bool:
+    """Whether a search-box side item has the icon or picture its type needs."""
+    return bool({"iconfont": obj.get("iconfont"),
+                 "image": obj.get("image")}.get(obj.get("mediaType")))
+
+
 def _searchbox_bullet_list(image_objects: list):
     bullets = []
     for obj in (image_objects or []):
-        media = obj.get("mediaType", "")
-        if media == "iconfont" and obj.get("iconfont"):
+        if not _searchbox_item_drawn(obj):
+            continue
+        if obj["mediaType"] == "iconfont":
             entry = {"mediaType": "icon", "icon": {"name": obj["iconfont"]}}
-        elif media == "image" and obj.get("image"):
+        else:
             entry = {"mediaType": "image",
                      "image": {"src": obj["image"], "alt": obj.get("title", "")}}
-        else:
-            continue
         link = (obj.get("link") or "").strip()
         if link:
             entry["to"] = link
@@ -23350,6 +23384,15 @@ def _convert_zones(site_json: dict, warnings: list = None) -> dict:
     header = site_json.get("header")
     if isinstance(header, dict) and "HeaderSection" in header:
         result["header_zone"] = convert_header(header)
+        search_box = header.get("SearchBox") or {}
+        if search_box.get("enableSearchBoxWidget"):
+            for area in ("leftAreaConfig", "rightAreaConfig"):
+                items = (search_box.get(area) or {}).get("imageObjects") or []
+                # An item with a picture but no `mediaType` is skipped too,
+                # but not for want of a picture, so it is not reported as one.
+                _warn_no_picture([o for o in items if not _searchbox_item_drawn(o)
+                                  and (o.get("mediaType") or not o.get("image"))],
+                                 "SearchBox", warnings)
     footer = site_json.get("footer")
     if isinstance(footer, dict) and "FooterSection" in footer:
         result["footer_zone"] = convert_footer(footer)
@@ -24490,6 +24533,16 @@ def _headings_state_both_breakpoints(section: dict, props: dict = None) -> int:
     return count
 
 
+def _is_blank_heading(node) -> bool:
+    """True for a `WidgetHeading` that carries no text."""
+    info = node.get("info") if isinstance(node, dict) else None
+    return (isinstance(node, dict)
+            and node.get("kind") == "WidgetHeading"
+            and isinstance(info, dict)
+            and not any(((info.get(k) or {}).get("text") or "").strip()
+                        for k in ("title", "description", "caption")))
+
+
 def _drop_empty_headings(section: dict) -> int:
     """Remove `WidgetHeading`s that carry no text, in place. Returns the count.
 
@@ -24510,9 +24563,6 @@ def _drop_empty_headings(section: dict) -> int:
     """
     dropped = 0
 
-    def text(info, key):
-        return ((info.get(key) or {}).get("text") or "").strip()
-
     def walk(node):
         nonlocal dropped
         if isinstance(node, list):
@@ -24524,19 +24574,11 @@ def _drop_empty_headings(section: dict) -> int:
         children = node.get("children")
         if isinstance(children, list):
             if node.get("type") == "col":
-                def is_blank_heading(child):
-                    info = child.get("info") if isinstance(child, dict) else None
-                    return (isinstance(child, dict)
-                            and child.get("kind") == "WidgetHeading"
-                            and isinstance(info, dict)
-                            and not any(text(info, k)
-                                        for k in ("title", "description", "caption")))
-
-                blanks = [c for c in children if is_blank_heading(c)]
+                blanks = [c for c in children if _is_blank_heading(c)]
                 # Never empty the column: leave the last widget standing even
                 # when it is a blank heading.
                 if blanks and len(children) > len(blanks):
-                    node["children"] = [c for c in children if not is_blank_heading(c)]
+                    node["children"] = [c for c in children if not _is_blank_heading(c)]
                     dropped += len(blanks)
                     children = node["children"]
             for child in children:
@@ -24557,17 +24599,31 @@ def _is_section_hidden(props: dict) -> bool:
     return (props.get("displayStatus") or "") == "hide"
 
 
-def _drop_empty_sliders(node: dict) -> bool:
-    """Remove every `WidgetSlider` with no slides under `node`; True if any went."""
+#: The list a picture widget draws; with nothing in it the widget is empty.
+_PICTURE_LISTS = {
+    "WidgetSlider":      "sliders",
+    "WidgetGalleryList": "images",
+    "WidgetBanner":      "banners",
+    "WidgetFeatureList": "features",
+}
+
+#: The v3 props holding a section's pictures, for the sections whose entries
+#: `_with_image` filters.
+_PICTURE_PROPS = {"BannerSection": "bannerObjects", "GallerySection": "galleryObjects"}
+
+
+def _drop_empty_pictures(node: dict, kinds) -> bool:
+    """Remove every picture widget of `kinds` with nothing in its list under
+    `node`; True if any went."""
     dropped = False
     kids = node.get("children") or []
     keep = []
     for ch in kids:
-        if (isinstance(ch, dict) and ch.get("kind") == "WidgetSlider"
-                and not (ch.get("info") or {}).get("sliders")):
+        if (isinstance(ch, dict) and ch.get("kind") in kinds
+                and not (ch.get("info") or {}).get(_PICTURE_LISTS[ch["kind"]])):
             dropped = True
             continue
-        if isinstance(ch, dict) and _drop_empty_sliders(ch):
+        if isinstance(ch, dict) and _drop_empty_pictures(ch, kinds):
             dropped = True
         keep.append(ch)
     if dropped:
@@ -24576,7 +24632,10 @@ def _drop_empty_sliders(node: dict) -> bool:
 
 
 def _has_widget(node: dict) -> bool:
-    return any(isinstance(ch, dict) and (ch.get("type") == "widget" or _has_widget(ch))
+    """Whether `node` holds a widget that draws something; a heading with no
+    text does not count."""
+    return any(isinstance(ch, dict)
+               and ((ch.get("type") == "widget" and not _is_blank_heading(ch)) or _has_widget(ch))
                for ch in node.get("children") or [])
 
 
@@ -24595,7 +24654,15 @@ def convert_section(old_json: dict, warnings: list = None) -> dict:
     # the way v1.72 stopped emitting an empty page (user, 2026-11-04). Its
     # empty column stays when the section has other content -- it holds the
     # layout.
-    if result is not None and _drop_empty_sliders(result) and not _has_widget(result):
+    # Banners and galleries follow the same rule once their entries without a
+    # picture are gone (v1.112).
+    picture_prop = _PICTURE_PROPS.get(name)
+    if picture_prop:
+        objects = props.get(picture_prop) or []
+        _warn_no_picture([o for o in objects if o not in _with_image(objects)],
+                         (props.get("title") or "").strip() or name, warnings)
+    kinds = _PICTURE_LISTS if picture_prop else ("WidgetSlider",)
+    if result is not None and _drop_empty_pictures(result, kinds) and not _has_widget(result):
         return None
     # CustomHtml: the widget is empty by design — the v3 HTML is not embedded
     # (v4 keeps custom HTML in the shop's manage area). Warn so the designer
