@@ -26,8 +26,8 @@ from urllib.parse import quote, unquote
 # so the log stays tied to what the converter can actually do.
 # ---------------------------------------------------------------------------
 
-__version__ = "1.110"
-LAST_UPDATED = "2026-11-30"
+__version__ = "1.111"
+LAST_UPDATED = "2026-12-29"
 
 # Short summary of what the converter handles — shown in the browser popup.
 # Plain strings; inline HTML (e.g. <code>) is allowed for rendering there.
@@ -41,6 +41,10 @@ CAPABILITIES = [
 # Backend changelog, newest first. Add an entry + bump __version__ whenever
 # conversion behavior changes.
 CHANGELOG = [
+    {"version": "1.111", "type": "fix", "date": "2026-12-29", "items": [
+        "<b>แบนเนอร์ที่ยังไม่ได้ใส่รูป ไม่ทำให้แปลงทั้งเว็บไม่ได้แล้ว</b> — รายการที่ไม่มีรูปใน BannerSection และ Gallery "
+        "ถูกข้ามไป ตัวอื่นแปลงตามปกติ · รายการข้างช่องค้นหาบน header ที่ไม่มีรูปหรือไอคอนก็ข้ามเหมือนกัน",
+    ]},
     {"version": "1.110", "type": "fix", "date": "2026-11-30", "items": [
         "<b>ลิงก์ค้นหาด้วยคำของ v3 ใช้รูปแบบของ v4 แล้ว</b> — <code>/search/0/&lt;คำค้น&gt;</code> เปลี่ยนเป็น <code>/search?q=&lt;คำค้น&gt;</code>",
         "<b>ข้อความบนปุ่มส่งฟอร์มติดไปด้วยแล้ว</b> — ข้อความปุ่มของ Contact Us ที่ร้านตั้งไว้ (เช่น \"Send Form\") "
@@ -4693,6 +4697,13 @@ def _gallery_alt(title):
     return title.strip()
 
 
+def _with_image(objects) -> list:
+    """The entries that carry a picture. v3's editor can leave a blank one
+    behind (`{"link": ""}` as a fifth banner of a four-picture layout), and
+    reading its missing `image` stopped the whole site's conversion (v1.111)."""
+    return [o for o in objects or [] if isinstance(o, dict) and o.get("image")]
+
+
 def _gallery_cropped(obj, crop_all):
     """Whether v3 draws a gallery picture cropped square (GallerySection.js)."""
     if not isinstance(obj, dict) or obj.get("isFullSize"):
@@ -4723,8 +4734,9 @@ def build_gallerysection_section(props: dict) -> dict:
     # `title` attributes -- never on the page -- so it is no `headline` here
     # (user, 2026-10-21: "gallery 1, gallery 2 …" showed under every picture).
     # The `alt` keeps a name the shop typed, not the editor's placeholder.
+    gallery_objects = _with_image(props.get("galleryObjects"))
     images = []
-    for obj in props.get("galleryObjects") or []:
+    for obj in gallery_objects:
         image = {"src": obj["image"]}
         alt = _gallery_alt(obj.get("title"))
         if alt:
@@ -4752,7 +4764,7 @@ def build_gallerysection_section(props: dict) -> dict:
     # Uncropped keeps the picture's own ratio, stated as "auto" (user,
     # 2026-10-21) because v4 Base and the themes crop to 1 / 1. One ratio per
     # widget, so a mix takes what most pictures do.
-    crops = [_gallery_cropped(obj, props.get("isCropAllImages")) for obj in props.get("galleryObjects") or []]
+    crops = [_gallery_cropped(obj, props.get("isCropAllImages")) for obj in gallery_objects]
     gallery_info["elementPictureAspectRatio"] = \
         "1 / 1" if crops and sum(crops) * 2 > len(crops) else "auto"
     gallery = make_node("widget", "WidgetGalleryList", None, gallery_info)
@@ -5790,7 +5802,7 @@ def _banner_grid_cols(template: str) -> str:
 
 def _banner_gallery_list_widget(props: dict) -> dict:
     """WidgetGalleryList — used when hasModalClick is true."""
-    banner_objects = props.get("bannerObjects") or []
+    banner_objects = _with_image(props.get("bannerObjects"))
     images = [_banner_image(b) for b in banner_objects]
     template = props.get("bannerDesktopTemplate", "") or props.get("bannerTemplate", "")
     info = {
@@ -5806,7 +5818,7 @@ def _banner_gallery_list_widget(props: dict) -> dict:
 
 def _banner_banner_widget(props: dict) -> dict:
     """WidgetBanner — used when template has mixed s*/r* groups (e.g. s1s1r2)."""
-    banner_objects = props.get("bannerObjects") or []
+    banner_objects = _with_image(props.get("bannerObjects"))
     banners = [
         {
             "mediaType": "image",
@@ -5828,7 +5840,7 @@ def _banner_banner_widget(props: dict) -> dict:
 
 def _banner_feature_list_widget(props: dict) -> dict:
     """WidgetFeatureList — default banner widget (no modal, uniform-width template)."""
-    banner_objects = props.get("bannerObjects") or []
+    banner_objects = _with_image(props.get("bannerObjects"))
     features = [
         {
             "mediaType":   "image",
@@ -7327,9 +7339,9 @@ def _searchbox_bullet_list(image_objects: list):
     bullets = []
     for obj in (image_objects or []):
         media = obj.get("mediaType", "")
-        if media == "iconfont":
+        if media == "iconfont" and obj.get("iconfont"):
             entry = {"mediaType": "icon", "icon": {"name": obj["iconfont"]}}
-        elif media == "image":
+        elif media == "image" and obj.get("image"):
             entry = {"mediaType": "image",
                      "image": {"src": obj["image"], "alt": obj.get("title", "")}}
         else:
